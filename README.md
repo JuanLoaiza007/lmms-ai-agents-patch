@@ -51,7 +51,11 @@ Your version stays and LMMS asks whether you prefer the agent's, which is kept i
 
 ## For AI agents
 
-Read [docs/format.md](docs/format.md).
+The skill in [skills/lmms-ia](skills/lmms-ia/SKILL.md) teaches an agent the format and how to work with a song that is open. Install it for Claude Code, OpenCode and others:
+
+```
+npx skills add JuanLoaiza007/lmms-ai-agents-patch
+```
 
 ## Development
 
