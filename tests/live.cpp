@@ -126,6 +126,13 @@ int main( int argc, char ** argv )
 	LiveSync::start();
 	Song * song = Engine::getSong();
 	const QString project = QString::fromLocal8Bit( argv[1] );
+
+	// a new song
+	song->createNewProject();
+	check( LiveSync::instance()->isModular(), "a new song is modular" );
+	const QString created = QFileInfo( project ).absoluteDir().filePath( "new.mmp" );
+	check( song->guiSaveProjectAs( created ) && QFile::exists( created.left( created.size() - 4 ) + ".parts/song.json" ), "a new song is stored in parts" );
+
 	song->loadProject( project );
 	wait( 300 );
 	s_parts = QDir( project.left( project.size() - 4 ) + ".parts" );

@@ -173,7 +173,12 @@ void LiveSync::songLoaded()
 	QDomDocument index;
 	const bool readable = file.open( QIODevice::ReadOnly );
 	m_modular = readable && index.setContent( file.readAll() ) && ModularProject::isIndex( index );
-	if( !m_modular ) { return; }
+	if( !m_modular )
+	{
+		// a new song comes from a template and has no file yet
+		m_modular = projectFile.endsWith( ".mpt" );
+		return;
+	}
 
 	watch( projectFile );
 	m_dir = ModularProject::partsDir( projectFile, index );
