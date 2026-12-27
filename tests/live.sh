@@ -3,7 +3,7 @@
 set -e
 out=$(realpath "$1") song=$(realpath "$2") work=$(mktemp -d "${TMPDIR:-/tmp}/lmms-ia.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-cat > "$out/.lmmsrc.xml" <<XML
+cat > "$work/rc.xml" <<XML
 <?xml version="1.0"?>
 <!DOCTYPE lmms-config-file>
 <lmms version="1.2.2">
@@ -15,5 +15,6 @@ cat > "$out/.lmmsrc.xml" <<XML
 XML
 export QT_QPA_PLATFORM=offscreen
 "$out/lmms" split "$song" "$work/song.mmp"
-timeout 50 "$out/lmms-live-test" "$work/song.mmp" 2>"$work/err" || { tail -15 "$work/err"; exit 1; }
+timeout 50 "$out/lmms-live-test" "$work/song.mmp" "$work/rc.xml" 2>"$work/err" ||
+  { echo "The live test failed or LMMS was left waiting on a dialog"; tail -15 "$work/err"; exit 1; }
 "$out/lmms" check "$work/song.mmp"

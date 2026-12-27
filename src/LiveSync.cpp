@@ -276,6 +276,14 @@ QStringList LiveSync::pull()
 }
 
 
+// restoring something big is one step back, not one for each of its knobs
+struct OneStep
+{
+	OneStep() : was( Engine::projectJournal()->isJournalling() ) { Engine::projectJournal()->setJournalling( false ); }
+	~OneStep() { Engine::projectJournal()->setJournalling( was ); }
+	const bool was;
+};
+
 void LiveSync::apply( const ModularProject::Parts & now, const ModularProject::Parts & wanted )
 {
 	m_busy = true;
@@ -291,6 +299,7 @@ void LiveSync::apply( const ModularProject::Parts & now, const ModularProject::P
 	setModel( &song->m_masterVolumeModel, headA, headB, "mastervol" );
 	setModel( &song->m_masterPitchModel, headA, headB, "masterpitch" );
 
+	bool redrawMixer = false;	// it closes the windows of its effects
 	const QList<QDomElement> channelsA = childrenOf( songA.firstChildElement( "fxmixer" ), "fxchannel" );
 	const QList<QDomElement> channelsB = childrenOf( songB.firstChildElement( "fxmixer" ), "fxchannel" );
 	for( int i = 0; i < qMin( channelsA.size(), channelsB.size() ); ++i )
@@ -299,9 +308,15 @@ void LiveSync::apply( const ModularProject::Parts & now, const ModularProject::P
 		FxChannel * channel = Engine::fxMixer()->effectChannel( channelsB[i].attribute( "num" ).toInt() );
 		setModel( &channel->m_volumeModel, channelsA[i], channelsB[i], "volume" );
 		setModel( &channel->m_muteModel, channelsA[i], channelsB[i], "muted" );
+		redrawMixer = redrawMixer || channel->m_name != channelsB[i].attribute( "name" );
 		channel->m_name = channelsB[i].attribute( "name" );
 		const QDomElement chain = channelsB[i].firstChildElement( "fxchain" );
-		if( !ModularProject::difference( channelsA[i].firstChildElement( "fxchain" ), chain ).isEmpty() ) { channel->m_fxChain.restoreState( chain ); }
+		if( !ModularProject::difference( channelsA[i].firstChildElement( "fxchain" ), chain ).isEmpty() )
+		{
+			OneStep quiet;
+			channel->m_fxChain.restoreState( chain );
+			redrawMixer = true;
+		}
 	}
 
 	// beats first: a new one gives every drum a pattern to fill
@@ -315,7 +330,11 @@ void LiveSync::apply( const ModularProject::Parts & now, const ModularProject::P
 	for( int i = 0; i < beats[1].size(); ++i )
 	{
 		if( i < liveBeats.size() && i < beats[0].size() ) { applyTrack( liveBeats[i], beats[0][i], beats[1][i] ); }
-		else { Track::create( beats[1][i], song ); }
+		else
+		{
+			OneStep quiet;
+			Track::create( beats[1][i], song );
+		}
 	}
 	const ModularProject::Names namesA = ModularProject::names( now ), namesB = ModularProject::names( wanted );
 	applyTracks( Engine::getBBTrackContainer()->tracks().toList(), namesA.drums, childrenOf( rackOf( boxA ), "track" ), namesB.drums, childrenOf( rackOf( boxB ), "track" ), true );
@@ -323,7 +342,11 @@ void LiveSync::apply( const ModularProject::Parts & now, const ModularProject::P
 
 	AutomationPattern::resolveAllIDs();
 	Engine::mixer()->doneChangeInModel();
-	gui->fxMixerView()->refreshDisplay();
+	if( redrawMixer )
+	{
+		OneStep quiet;
+		gui->fxMixerView()->refreshDisplay();
+	}
 	song->updateLength();
 	m_busy = false;
 }
@@ -341,6 +364,7 @@ void LiveSync::applyTracks( const QList<Track *> & tracks, const QStringList & f
 	for( int i = 0; i < wanted.size(); ++i )
 	{
 		if( files.contains( wantedFiles.value( i ) ) ) { continue; }
+		OneStep quiet;
 		Track * track = Track::create( wanted[i], inBeats ? static_cast<TrackContainer *>( Engine::getBBTrackContainer() ) : Engine::getSong() );
 		if( track ) { track->setProperty( FileProperty, wantedFiles.value( i ) ); }
 	}
@@ -364,11 +388,14 @@ void LiveSync::applyTrack( Track * track, const QDomElement & now, const QDomEle
 		if( played->instrument() && !ModularProject::difference( a.firstChildElement( "instrument" ), instrument ).isEmpty() )
 		{
 			played->instrument()->addJournalCheckPoint();
+			OneStep quiet;
 			played->instrument()->restoreState( instrument.firstChildElement() );
 		}
 		const QDomElement chain = b.firstChildElement( "fxchain" );
 		if( !ModularProject::difference( a.firstChildElement( "fxchain" ), chain ).isEmpty() )
 		{
+			track->addJournalCheckPoint();	// effects keep no history of their own
+			OneStep quiet;
 			played->audioPort()->effects()->restoreState( chain );
 		}
 	}

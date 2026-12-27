@@ -1,6 +1,6 @@
 # LMMS-IA
 
-Parche sobre LMMS 1.2.2. Qué hace y cómo se compila: `README.md`. Formato de los proyectos: `docs/formato.md`.
+Parche sobre LMMS 1.2.2. Qué hace y cómo se compila: `README.md`. Qué cambia en LMMS: `docs/cambios.md`; se actualiza con el parche. Formato de los proyectos: `docs/formato.md`.
 
 - Documentación en español; código, comentarios, mensajes y commits (Conventional Commits) en inglés.
 - El código nuevo va en `src/`. `patches/zz-lmms-ia.patch` solo lo conecta con LMMS: cuanto más pequeño, mejor.

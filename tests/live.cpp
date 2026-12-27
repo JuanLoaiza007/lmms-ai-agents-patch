@@ -92,6 +92,20 @@ Track * trackOf( const QString & file )
 
 Pattern * block( Track * track, int index ) { return dynamic_cast<Pattern *>( track->getTCOs()[index] ); }
 
+// tracks whose first block has notes and whose instrument has a numeric first knob
+QStringList melodies()
+{
+	QStringList found;
+	for( const QJsonValue & file : json( "song.json" )["tracks"].toArray() )
+	{
+		const QJsonObject track = json( file.toString() ), knobs = track["knobs"].toObject();
+		const QJsonArray blocks = track["blocks"].toArray();
+		if( !knobs.isEmpty() && knobs.begin().value().isDouble() && !blocks.isEmpty() &&
+			!blocks[0].toObject()["notes"].toArray().isEmpty() ) { found << file.toString(); }
+	}
+	return found;
+}
+
 int conflictsKept() { return QDir( s_parts.filePath( "conflicts" ) ).entryList( QDir::Dirs | QDir::NoDotAndDotDot ).size(); }
 
 QMessageBox * question()
@@ -107,7 +121,7 @@ int main( int argc, char ** argv )
 {
 	NotePlayHandleManager::init();
 	MainApplication app( argc, argv );
-	ConfigManager::inst()->loadConfigFile();
+	ConfigManager::inst()->loadConfigFile( QString::fromLocal8Bit( argv[2] ) );
 	new GuiApplication();
 	LiveSync::start();
 	Song * song = Engine::getSong();
@@ -115,10 +129,16 @@ int main( int argc, char ** argv )
 	song->loadProject( project );
 	wait( 300 );
 	s_parts = QDir( project.left( project.size() - 4 ) + ".parts" );
-	check( LiveSync::instance()->isModular() && song->tracks().size() > 5, "a modular project opens" );
+	check( LiveSync::instance()->isModular() && !song->tracks().isEmpty(), "a modular project opens" );
 
-	const QJsonArray files = json( "song.json" )["tracks"].toArray();
-	const QString a = files[0].toString(), b = files[1].toString();
+	const QStringList files = melodies();
+	if( files.size() < 2 || json( "beats.json" )["beats"].toArray().isEmpty() )
+	{
+		printf( "This test needs a song with two melodies and a beat\n" );
+		fflush( stdout );
+		_exit( 2 );
+	}
+	const QString a = files[0], b = files[1];
 	Track * trackA = trackOf( a );
 	Track * trackB = trackOf( b );
 	Pattern * first = block( trackA, 0 );
@@ -149,7 +169,10 @@ int main( int argc, char ** argv )
 	check( qAbs( json( a )["knobs"].toObject()[knob].toDouble() - ( before * 0.5 + 0.25 ) ) < 1e-3, "a knob changes inside the plugin" );
 
 	// 2. undo: the last steps are the agent's
-	for( int i = 0; i < 6 && first->notes()[0]->key() == 36; ++i ) { Engine::projectJournal()->undo(); }
+	int steps = 0;
+	for( ; steps < 60 && first->notes()[0]->key() == 36; ++steps ) { Engine::projectJournal()->undo(); }
+	printf( "     undo steps: %d\n", steps );
+	check( steps <= 6, "each change of the agent is one step back" );
 	check( first->notes()[0]->key() == key, "Ctrl+Z takes the agent's note back" );
 	song->guiSaveProject();
 
@@ -220,7 +243,19 @@ int main( int argc, char ** argv )
 	check( trackOf( "tracks/fresh.json" ) == NULL && song->tracks().size() == count + 1, "a removed track disappears" );
 	song->guiSaveProject();
 
-	// 7. while it plays
+	// 7. the mixer
+	QJsonObject mixer = json( "mixer.json" );
+	QJsonArray channels = mixer["channels"].toArray();
+	QJsonObject master = channels[0].toObject();
+	master["volume"] = 0.5;
+	channels[0] = master;
+	mixer["channels"] = channels;
+	put( "mixer.json", mixer );
+	wait( 1200 );
+	song->guiSaveProject();
+	check( json( "mixer.json" )["channels"].toArray()[0].toObject()["volume"].toDouble() == 0.5, "the mixer changes" );
+
+	// 8. while it plays
 	song->playSong();
 	for( int i = 0; i < 6; ++i )
 	{
@@ -241,12 +276,38 @@ int main( int argc, char ** argv )
 	check( song->isPlaying() && first->notes()[0]->getVolume() == 55, "changes arrive while the song plays" );
 	song->stop();
 
+	// 9. an effect of a track, there and back
+	QString wet;
+	for( const QJsonValue & file : json( "song.json" )["tracks"].toArray() )
+	{
+		if( wet.isEmpty() && !json( file.toString() )["effects"].toArray().isEmpty() ) { wet = file.toString(); }
+	}
+	if( !wet.isEmpty() )
+	{
+		const auto isOn = [&]() { return json( wet )["effects"].toArray()[0].toObject()["on"].toBool( true ); };
+		song->guiSaveProject();
+		const bool on = isOn();
+		QJsonObject owner = json( wet );
+		QJsonArray effects = owner["effects"].toArray();
+		QJsonObject effect = effects[0].toObject();
+		effect["on"] = !on;
+		effects[0] = effect;
+		owner["effects"] = effects;
+		put( wet, owner );
+		wait( 1200 );
+		song->guiSaveProject();
+		check( isOn() == !on, "an effect changes" );
+		Engine::projectJournal()->undo();
+		song->guiSaveProject();
+		check( isOn() == on, "one Ctrl+Z takes the effect back" );
+	}
+
 	QElapsedTimer clock;
 	clock.start();
 	song->guiSaveProject();
 	printf( "     saving takes %lld ms\n", clock.elapsed() );
 
-	// 8. as a single file for any LMMS
+	// 10. as a single file for any LMMS
 	LiveSync::instance()->setModular( false );
 	const QString single = project.left( project.size() - 4 ) + "-single.mmp";
 	song->guiSaveProjectAs( single );

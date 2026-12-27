@@ -2,6 +2,7 @@
 # Downloads LMMS 1.2.2, applies LMMS-IA, compiles it and installs it beside the official one.
 #   ./build.sh          compile and install
 #   ./build.sh --test   compile and run the tests; installs nothing
+#   ./build.sh --export store the edits made in build/lmms in patches/zz-lmms-ia.patch
 set -e
 cd "$(dirname "$(readlink -f "$0")")"
 url=https://github.com/LMMS/lmms/releases/download/v1.2.2/lmms_1.2.2.tar.xz
@@ -9,16 +10,26 @@ sum=df74d9e938f1c3807e9941b11db4ccfe9450e23b723c82774de15b7666ac39f1bfdd8519231e
 prefix=${PREFIX:-$HOME/.local/opt/lmms-ia}
 
 command -v lrelease >/dev/null || command -v lrelease-qt5 >/dev/null ||
-  echo "Aviso: falta qt5-tools; los menús quedarán en inglés (sudo pacman -S --needed qt5-tools)"
+  echo "Note: the Qt 5 translation tools (qt5-tools) are missing, so the menus will be in English"
 
 mkdir -p build
 [ -f build/lmms.tar.xz ] || { curl -fL "$url" -o build/lmms.tar.xz.part && mv build/lmms.tar.xz.part build/lmms.tar.xz; }
 echo "$sum  build/lmms.tar.xz" | sha512sum -c --quiet
+if [ "$1" = --export ]; then
+  git -C build/lmms diff > patches/zz-lmms-ia.patch
+  cat patches/*.patch | sha256sum > build/lmms/.patched
+  exit
+fi
 state=$(cat patches/*.patch | sha256sum)
 if [ "$(cat build/lmms/.patched 2>/dev/null)" != "$state" ]; then
   rm -rf build/lmms
   tar xf build/lmms.tar.xz -C build
-  for patch in patches/*.patch; do patch -sNp1 -d build/lmms -i "$PWD/$patch"; done
+  for patch in patches/[!z]*.patch; do patch -sNp1 -d build/lmms -i "$PWD/$patch"; done
+  # a base to compare with, so --export knows what LMMS-IA changed
+  git -C build/lmms init -q
+  git -C build/lmms add -A
+  git -C build/lmms -c user.name=base -c user.email=base@localhost commit -qm base
+  patch -sNp1 -d build/lmms -i "$PWD/patches/zz-lmms-ia.patch"
   echo "$state" > build/lmms/.patched
 fi
 cp -u src/*.cpp build/lmms/src/core/
@@ -32,7 +43,7 @@ nice cmake --build build/out -j "${jobs:-1}"
 if [ "$1" = --test ]; then
   nice cmake --build build/out -j "${jobs:-1}" --target lmms-live-test
   python3 tests/roundtrip.py build/out/lmms build/lmms/data/projects
-  tests/live.sh build/out build/lmms/data/projects/demos/Thomasso-AxeFromThe80s.mmpz
+  tests/live.sh build/out build/lmms/data/projects/demos/Farbro-Tectonic.mmpz
   exit
 fi
 
@@ -49,4 +60,4 @@ Icon=lmms
 Categories=AudioVideo;Audio;Midi;
 MimeType=application/x-lmms-project;
 DESKTOP
-echo "Listo: lmms-ia"
+echo "Installed: lmms-ia"
