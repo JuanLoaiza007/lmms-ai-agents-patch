@@ -54,7 +54,7 @@ Leer [docs/formato.md](docs/formato.md).
 
 ## Desarrollo
 
-Qué cambia en LMMS y por qué: [docs/cambios.md](docs/cambios.md).
+Qué cambia en LMMS, cómo se hizo y por qué: [docs/cambios.md](docs/cambios.md).
 
 - `src/`: el código nuevo. `ModularProject` convierte; `LiveSync` mantiene al día la canción abierta.
 - `patches/`: los tres primeros son los arreglos de Arch para compilar la 1.2.2; `zz-lmms-ia.patch` conecta `src/` con LMMS.
