@@ -65,6 +65,11 @@ def try_one(binary, project):
             done = run(binary, *step)
             if done.returncode:
                 return project, f"{step[0]}: {done.stderr.strip()[:300]}", ""
+        again = folder / "again.mmp"
+        run(binary, "split", project, again)
+        first, second = ({f.relative_to(d): f.read_bytes() for f in d.rglob("*") if f.is_file()} for d in (folder / "song.parts", folder / "again.parts"))
+        if first != second:
+            return project, "two conversions of the same song differ", ""
         a, b = (flat(ET.fromstring(re.sub(r"<!DOCTYPE[^>]*>", "", p.read_text()))) for p in (whole, back))
         files = list((folder / "song.parts").rglob("*.json"))
         for file in files:

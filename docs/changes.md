@@ -39,7 +39,7 @@ What is edited often goes in JSON: notes, knobs, volumes, beats and effects. The
 | `DataFile.cpp` | Joins the files when opening an index |
 | `Song.cpp` | Saves modular projects as files. LMMS no longer stays in its loading state when a project cannot be opened |
 | `MainWindow.cpp` | *Save as* offers a modular project or a single file |
-| `main.cpp` | `split`, `join`, `check` and `sync` commands |
+| `main.cpp` | `split`, `join`, `check` and `sync` commands. XML attributes keep the same order in every run, so Git only shows real changes |
 
 ## 2. Live editing
 
