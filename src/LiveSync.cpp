@@ -17,9 +17,11 @@
 #include <QJsonObject>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSaveFile>
 
 #include "AutomationPattern.h"
+#include "BBEditor.h"
 #include "BBTrackContainer.h"
 #include "DataFile.h"
 #include "EffectChain.h"
@@ -32,6 +34,7 @@
 #include "InstrumentTrack.h"
 #include "MainWindow.h"
 #include "Mixer.h"
+#include "PluginCatalog.h"
 #include "ProjectJournal.h"
 #include "Song.h"
 #include "SongEditor.h"
@@ -92,14 +95,32 @@ QList<Track *> songTracks( bool beats )
 
 void removeTrack( Track * track )
 {
-	for( TrackView * view : gui->songEditor()->m_editor->trackViews() )
+	TrackContainerView * const editors[] = { gui->songEditor()->m_editor, gui->getBBEditor()->trackContainerView() };
+	for( TrackContainerView * editor : editors )
 	{
-		if( view->getTrack() == track )
+		for( TrackView * view : editor->trackViews() )
 		{
-			gui->songEditor()->m_editor->deleteTrackView( view );
-			return;
+			if( view->getTrack() == track )
+			{
+				editor->deleteTrackView( view );
+				return;
+			}
 		}
 	}
+}
+
+// restoring something big is one step back, not one for each of its knobs
+struct OneStep
+{
+	OneStep() : was( Engine::projectJournal()->isJournalling() ) { Engine::projectJournal()->setJournalling( false ); }
+	~OneStep() { Engine::projectJournal()->setJournalling( was ); }
+	const bool was;
+};
+
+// Carla lists the LV2 plugins only once; the next rack loads a new copy of it
+void renewCarla()
+{
+	qApp->setProperty( "carlaGeneration", qApp->property( "carlaGeneration" ).toInt() + 1 );
 }
 
 }	// namespace
@@ -120,7 +141,8 @@ void LiveSync::start()
 LiveSync::LiveSync() :
 	QObject( Engine::getSong() ),
 	m_modular( true ),
-	m_busy( false )
+	m_busy( false ),
+	m_installed( PluginCatalog::lv2Signature() )
 {
 	connect( Engine::getSong(), SIGNAL( projectLoaded() ), this, SLOT( songLoaded() ) );
 	connect( &m_timer, SIGNAL( timeout() ), this, SLOT( look() ) );
@@ -142,6 +164,7 @@ ModularProject::Parts LiveSync::current()
 	DataFile whole( DataFile::SongProject );
 	Engine::getSong()->saveTo( whole );
 	const ModularProject::Parts parts = ModularProject::split( whole, names() );
+	noteInstruments( parts );
 	if( !parts.contains( "error" ) )
 	{
 		const ModularProject::Names given = ModularProject::names( parts );
@@ -222,7 +245,79 @@ void LiveSync::look()
 		if( now != m_moving ) { m_moving = now; return; }
 		pull();
 	}
+	const QStringList rebuilt = rebuiltInstruments();
+	if( !rebuilt.isEmpty() ) { reload( rebuilt ); }
 	if( QFileInfo::exists( QDir( m_dir ).filePath( ".sync/request" ) ) ) { answer(); }
+}
+
+
+void LiveSync::noteInstruments( const ModularProject::Parts & parts )
+{
+	static const QRegularExpression uri( "<URI>([^<]+)</URI>" );
+	for( auto it = parts.begin(); it != parts.end(); ++it )
+	{
+		if( !it.key().startsWith( "internal/" ) ) { continue; }
+		const QString found = uri.match( QString::fromUtf8( it.value() ) ).captured( 1 );
+		if( found.isEmpty() || m_manifests.contains( found ) ) { continue; }
+		m_manifests[found] = PluginCatalog::lv2( found ).manifest;
+		m_built[found] = PluginCatalog::fileSignature( m_manifests[found] );
+	}
+}
+
+
+QStringList LiveSync::rebuiltInstruments() const
+{
+	QStringList out;
+	for( const QString & uri : m_manifests.keys() )
+	{
+		const QString now = PluginCatalog::fileSignature( m_manifests[uri] );
+		if( !now.isEmpty() && now != m_built[uri] ) { out << uri; }
+	}
+	return out;
+}
+
+
+// an instrument was compiled again: every track that plays it loads the new one
+void LiveSync::reload( const QStringList & uris )
+{
+	m_busy = true;
+	const ModularProject::Parts before = current();
+	for( const QString & uri : uris ) { m_built[uri] = PluginCatalog::fileSignature( m_manifests[uri] ); }
+	m_installed = PluginCatalog::lv2Signature();
+	renewCarla();
+	{
+		OneStep quiet;
+		for( Track * track : songTracks( false ) + Engine::getBBTrackContainer()->tracks().toList() ) { reload( track, uris ); }
+	}
+	const ModularProject::Parts after = current();
+	if( !before.contains( "error" ) && !after.contains( "error" ) )
+	{
+		// new knobs are not something the person changed
+		QStringList ignored;
+		m_baseMine = ModularProject::merge( { m_baseMine, m_baseMine, before, after }, ignored );
+	}
+	m_busy = false;
+	QStringList names;
+	for( const QString & uri : uris ) { names << uri.section( '/', -1 ); }
+	tell( tr( "Instrument updated" ), names, false );
+}
+
+
+void LiveSync::reload( Track * track, const QStringList & uris )
+{
+	InstrumentTrack * played = dynamic_cast<InstrumentTrack *>( track );
+	if( played == NULL || played->instrument() == NULL || played->instrument()->nodeName() != "carlarack" ) { return; }
+	QDomDocument doc;
+	QDomElement box = doc.createElement( "instrument" );
+	doc.appendChild( box );
+	const QDomElement state = played->instrument()->saveState( doc, box );
+	if( !uris.contains( state.firstChildElement( "CARLA-PROJECT" ).firstChildElement( "Plugin" ).firstChildElement( "Info" ).firstChildElement( "URI" ).text() ) ) { return; }
+	PluginCatalog::refit( box );
+	const QString name = track->name();
+	Engine::mixer()->requestChangeInModel();
+	played->loadInstrument( "carlarack" )->restoreState( state );
+	track->setName( name );
+	Engine::mixer()->doneChangeInModel();
 }
 
 
@@ -281,19 +376,18 @@ QStringList LiveSync::pull()
 }
 
 
-// restoring something big is one step back, not one for each of its knobs
-struct OneStep
-{
-	OneStep() : was( Engine::projectJournal()->isJournalling() ) { Engine::projectJournal()->setJournalling( false ); }
-	~OneStep() { Engine::projectJournal()->setJournalling( was ); }
-	const bool was;
-};
-
 void LiveSync::apply( const ModularProject::Parts & now, const ModularProject::Parts & wanted )
 {
 	m_busy = true;
 	QStringList errors;
 	const QDomDocument a = ModularProject::join( now, errors ), b = ModularProject::join( wanted, errors );
+	ModularProject::refit( b );
+	const QString installed = PluginCatalog::lv2Signature();
+	if( installed != m_installed )
+	{
+		m_installed = installed;
+		renewCarla();
+	}
 	const QDomElement songA = a.documentElement().firstChildElement( "song" ), songB = b.documentElement().firstChildElement( "song" );
 	const QDomElement headA = a.documentElement().firstChildElement( "head" ), headB = b.documentElement().firstChildElement( "head" );
 	const QDomElement boxA = songA.firstChildElement( "trackcontainer" ), boxB = songB.firstChildElement( "trackcontainer" );
@@ -307,16 +401,26 @@ void LiveSync::apply( const ModularProject::Parts & now, const ModularProject::P
 	bool redrawMixer = false;	// it closes the windows of its effects
 	const QList<QDomElement> channelsA = childrenOf( songA.firstChildElement( "fxmixer" ), "fxchannel" );
 	const QList<QDomElement> channelsB = childrenOf( songB.firstChildElement( "fxmixer" ), "fxchannel" );
-	for( int i = 0; i < qMin( channelsA.size(), channelsB.size() ); ++i )
+	for( int i = 0; i < channelsB.size(); ++i )
 	{
-		if( ModularProject::difference( channelsA[i], channelsB[i] ).isEmpty() ) { continue; }
+		if( i >= channelsA.size() ) { gui->fxMixerView()->addNewChannel(); }
+		else if( ModularProject::difference( channelsA[i], channelsB[i] ).isEmpty() ) { continue; }
 		FxChannel * channel = Engine::fxMixer()->effectChannel( channelsB[i].attribute( "num" ).toInt() );
-		setModel( &channel->m_volumeModel, channelsA[i], channelsB[i], "volume" );
-		setModel( &channel->m_muteModel, channelsA[i], channelsB[i], "muted" );
+		const QDomElement was = channelsA.value( i );
+		if( was.isNull() )
+		{
+			channel->m_volumeModel.setValue( modelValue( channelsB[i], "volume" ).toFloat() );
+			channel->m_muteModel.setValue( modelValue( channelsB[i], "muted" ).toFloat() );
+		}
+		else
+		{
+			setModel( &channel->m_volumeModel, was, channelsB[i], "volume" );
+			setModel( &channel->m_muteModel, was, channelsB[i], "muted" );
+		}
 		redrawMixer = redrawMixer || channel->m_name != channelsB[i].attribute( "name" );
 		channel->m_name = channelsB[i].attribute( "name" );
 		const QDomElement chain = channelsB[i].firstChildElement( "fxchain" );
-		if( !ModularProject::difference( channelsA[i].firstChildElement( "fxchain" ), chain ).isEmpty() )
+		if( !ModularProject::difference( was.firstChildElement( "fxchain" ), chain ).isEmpty() )
 		{
 			OneStep quiet;
 			channel->m_fxChain.restoreState( chain );
@@ -364,7 +468,7 @@ void LiveSync::applyTracks( const QList<Track *> & tracks, const QStringList & f
 	{
 		const int target = wantedFiles.indexOf( files.value( i ) );
 		if( target >= 0 && target < wanted.size() ) { applyTrack( tracks[i], now[i], wanted[target] ); }
-		else if( !inBeats ) { removeTrack( tracks[i] ); }
+		else { removeTrack( tracks[i] ); }
 	}
 	for( int i = 0; i < wanted.size(); ++i )
 	{
@@ -390,7 +494,15 @@ void LiveSync::applyTrack( Track * track, const QDomElement & now, const QDomEle
 		setModel( played->panningModel(), a, b, "pan" );
 		setModel( played->effectChannelModel(), a, b, "fxch" );
 		const QDomElement instrument = b.firstChildElement( "instrument" );
-		if( played->instrument() && !ModularProject::difference( a.firstChildElement( "instrument" ), instrument ).isEmpty() )
+		if( a.firstChildElement( "instrument" ).attribute( "name" ) != instrument.attribute( "name" ) )
+		{
+			track->addJournalCheckPoint();
+			OneStep quiet;
+			const QString name = track->name();
+			played->loadInstrument( instrument.attribute( "name" ) )->restoreState( instrument.firstChildElement() );
+			track->setName( name );
+		}
+		else if( played->instrument() && !ModularProject::difference( a.firstChildElement( "instrument" ), instrument ).isEmpty() )
 		{
 			played->instrument()->addJournalCheckPoint();
 			OneStep quiet;

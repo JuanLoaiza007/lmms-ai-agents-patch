@@ -35,6 +35,8 @@ public:
 	void setModular( bool modular ) { m_modular = modular; }
 
 	bool save( const QString & projectFile );
+	//! Whether the open song has everything the files say
+	bool isUpToDate() const { return !m_busy && signature() == m_seen && rebuiltInstruments().isEmpty(); }
 
 private slots:
 	void songLoaded();
@@ -44,6 +46,10 @@ private:
 	LiveSync();
 
 	QString signature() const;
+	void noteInstruments( const ModularProject::Parts & parts );
+	QStringList rebuiltInstruments() const;
+	void reload( const QStringList & uris );
+	void reload( Track * track, const QStringList & uris );
 	void watch( const QString & projectFile );
 	QStringList pull();
 	void apply( const ModularProject::Parts & now, const ModularProject::Parts & wanted );
@@ -68,6 +74,9 @@ private:
 	QStringList m_lastConflicts;
 	ModularProject::Parts m_baseMine;
 	ModularProject::Parts m_baseTheirs;
+	QMap<QString, QString> m_manifests;	//!< LV2 instruments of the song and their files
+	QMap<QString, QString> m_built;		//!< as they were when they were loaded
+	QString m_installed;		//!< every LV2 plugin Carla has heard of
 	QTimer m_timer;
 } ;
 

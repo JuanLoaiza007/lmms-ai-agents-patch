@@ -25,6 +25,7 @@
 #include <QThread>
 
 #include "DataFile.h"
+#include "PluginCatalog.h"
 
 
 namespace
@@ -618,16 +619,53 @@ QJsonArray takeEffects( const QDomElement & chain )
 	return out;
 }
 
-void putEffects( const QDomElement & chain, const QJsonValue & value )
+// what the JSON leaves out of something new keeps the value LMMS gives it
+QJsonObject over( QJsonObject values, const QJsonObject & given )
 {
-	const QList<QDomElement> effects = children( chain, "effect" );
-	const QJsonArray wanted = value.toArray();
+	for( auto it = given.begin(); it != given.end(); ++it ) { values[it.key()] = it.value(); }
+	return values;
+}
+
+// the effects of the chain as the JSON wants them: kept, sorted, removed or new
+QList<QDomElement> arrangeEffects( QDomElement chain, QJsonArray & wanted )
+{
+	QList<QDomElement> effects = children( chain, "effect" ), out;
 	bool same = effects.size() == wanted.size();
 	for( int i = 0; same && i < effects.size(); ++i ) { same = effectName( effects[i] ) == wanted[i].toObject()["name"].toString(); }
-	if( !same )
+	if( same ) { return effects; }
+	for( QDomElement effect : effects ) { chain.removeChild( effect ); }
+	for( int i = 0; i < wanted.size(); ++i )
 	{
-		fail( "effects are added, removed and sorted in LMMS; here only their values change" );
+		QJsonObject one = wanted[i].toObject();
+		const QString name = one["name"].toString();
+		QDomElement effect;
+		for( int j = 0; effect.isNull() && j < effects.size(); ++j ) { if( effectName( effects[j] ) == name ) { effect = effects.takeAt( j ); } }
+		if( effect.isNull() )
+		{
+			QDomDocument doc = chain.ownerDocument();
+			QString error;
+			effect = PluginCatalog::effect( doc, name, error );
+			if( effect.isNull() ) { fail( error ); }
+			QDomElement scratch = doc.createElement( "fxchain" );
+			scratch.appendChild( effect );
+			const QJsonObject usual = takeEffects( scratch )[0].toObject();
+			const QJsonObject knobs = over( usual["knobs"].toObject(), one["knobs"].toObject() );
+			one = over( usual, one );
+			one["knobs"] = knobs;
+			wanted[i] = one;
+		}
+		chain.appendChild( effect );
+		out << effect;
 	}
+	chain.setAttribute( "numofeffects", out.size() );
+	if( chain.firstChildElement( "enabled" ).isNull() ) { chain.setAttribute( "enabled", out.isEmpty() ? 0 : 1 ); }
+	return out;
+}
+
+void putEffects( const QDomElement & chain, const QJsonValue & value )
+{
+	QJsonArray wanted = value.toArray();
+	const QList<QDomElement> effects = arrangeEffects( chain, wanted );
 	for( int i = 0; i < effects.size(); ++i )
 	{
 		const QJsonObject one = wanted[i].toObject();
@@ -743,6 +781,11 @@ TrackJson trackJson( const QDomElement & track, int barTicks, bool inBeats, int 
 		{
 			knobs = takeNumbers( instrument.firstChildElement() );
 		}
+		if( instrument.firstChildElement().hasAttribute( "src" ) )
+		{
+			out.json["file"] = instrument.firstChildElement().attribute( "src" );
+			instrument.firstChildElement().setAttribute( "src", Hole );
+		}
 		out.json["knobs"] = knobs;
 		out.json["effects"] = takeEffects( box.firstChildElement( "fxchain" ) );
 	}
@@ -758,6 +801,65 @@ TrackJson trackJson( const QDomElement & track, int barTicks, bool inBeats, int 
 	return out;
 }
 
+// the instrument as LMMS creates it, with its values in usual and holes in their place
+QDomElement freshInstrument( QDomDocument & doc, const QString & name, const QString & plugin, QJsonObject & usual )
+{
+	QString error;
+	const QDomElement track = PluginCatalog::track( doc, name, plugin, error );
+	if( track.isNull() ) { fail( error ); }
+	const TrackJson fresh = trackJson( track, 192, false, 0 );
+	usual = fresh.json;
+	return fresh.shell.firstChildElement( "instrumenttrack" ).firstChildElement( "instrument" );
+}
+
+// puts the instrument the JSON asks for; the knobs it leaves out get their usual value
+QJsonObject putInstrument( QDomDocument & doc, QDomElement box, const QJsonObject & json )
+{
+	QDomElement instrument = box.firstChildElement( "instrument" );
+	const QString name = json["instrument"].toString(), plugin = json["plugin"].toString();
+	QJsonObject knobs = json["knobs"].toObject(), usual;
+	QString file = json["file"].toString();
+	if( name != instrument.attribute( "name" ) || ( json.contains( "plugin" ) && plugin != carlaPlugin( instrument ) ) )
+	{
+		const QDomElement fresh = freshInstrument( doc, name, plugin, usual );
+		box.replaceChild( fresh, instrument );
+		instrument = fresh;
+		knobs = over( usual["knobs"].toObject(), knobs );
+		if( !json.contains( "file" ) ) { file = usual["file"].toString(); }
+	}
+	QDomElement inner = instrument.firstChildElement();
+	if( inner.attribute( "src" ) == Hole ) { inner.setAttribute( "src", file ); }
+	else if( json.contains( "file" ) ) { fail( "\"file\" is only for instruments that play one" ); }
+
+	auto carla = carlaKnobs( instrument );
+	if( carla.isEmpty() )
+	{
+		if( !inner.isNull() ) { putNumbers( inner, knobs, "knobs" ); }
+		return knobs;
+	}
+	QStringList before, now;
+	for( const auto & knob : carla ) { before << knob.first; }
+	before.sort();
+	if( before != knobs.keys() && PluginCatalog::needsRefit( instrument ) )
+	{
+		// it was rebuilt with other knobs since the song was saved
+		PluginCatalog::refit( instrument );
+		carla = carlaKnobs( instrument );
+	}
+	for( const auto & knob : carla )
+	{
+		now << knob.first;
+		if( !knobs.contains( knob.first ) && knob.second.text() != Hole ) { continue; }
+		if( !knobs[knob.first].isDouble() ) { fail( "the knob \"" + knob.first + "\" must be a number" ); }
+		setText( knob.second, valueText( knobs[knob.first] ) );
+	}
+	for( const QString & knob : knobs.keys() )
+	{
+		if( !now.contains( knob ) && !before.contains( knob ) ) { fail( "there is no knob \"" + knob + "\"; there is " + now.join( ", " ) ); }
+	}
+	return knobs;
+}
+
 QDomElement trackXml( QDomDocument & doc, const QJsonObject & json, const QDomElement & shell, int barTicks, bool inBeats )
 {
 	QDomElement out = shell;
@@ -767,7 +869,7 @@ QDomElement trackXml( QDomDocument & doc, const QJsonObject & json, const QDomEl
 		return out;			// kept whole as XML
 	}
 	QStringList allowed = { "name", "type", "muted" };
-	if( type == 0 ) { allowed << "instrument" << "plugin" << "volume" << "pan" << "channel" << "knobs" << "effects"; }
+	if( type == 0 ) { allowed << "instrument" << "plugin" << "file" << "volume" << "pan" << "channel" << "knobs" << "effects"; }
 	if( ( type == 0 && !inBeats ) || type == 5 ) { allowed << "blocks"; }
 	allowKeys( json, allowed );
 	if( json["name"].toString().isEmpty() ) { fail( "\"name\" is missing" ); }
@@ -783,21 +885,7 @@ QDomElement trackXml( QDomDocument & doc, const QJsonObject & json, const QDomEl
 			if( !json[value.first].isDouble() ) { fail( QString( "\"%1\" must be a number" ).arg( value.first ) ); }
 			putValue( box, value.second, valueText( json[value.first] ) );
 		}
-		const QDomElement instrument = box.firstChildElement( "instrument" );
-		const auto carla = carlaKnobs( instrument );
-		if( json["instrument"].toString() != instrument.attribute( "name" ) ||
-			( !carla.isEmpty() && json["plugin"].toString() != carlaPlugin( instrument ) ) )
-		{
-			fail( "the instrument of a track is changed in LMMS" );
-		}
-		QJsonObject knobs = json["knobs"].toObject();
-		for( const auto & knob : carla )
-		{
-			if( !knobs[knob.first].isDouble() ) { fail( "the knob \"" + knob.first + "\" must be a number" ); }
-			setText( knob.second, valueText( knobs.take( knob.first ) ) );
-		}
-		if( !carla.isEmpty() && !knobs.isEmpty() ) { fail( "there is no knob \"" + knobs.keys().first() + "\"" ); }
-		if( carla.isEmpty() && !instrument.firstChildElement().isNull() ) { putNumbers( instrument.firstChildElement(), knobs, "knobs" ); }
+		putInstrument( doc, box, json );
 		putEffects( box.firstChildElement( "fxchain" ), json["effects"] );
 	}
 	QSet<int> places;
@@ -1294,7 +1382,7 @@ QDomDocument ModularProject::join( const Parts & parts, QStringList & errors )
 	guarded( "song.json", [&]() {
 		songJson = parsed( parts, file );
 		allowKeys( songJson, { "format", "tempo", "volume", "transpose", "tracks", "drums" } );
-		if( songJson["format"].toInt() != FormatVersion ) { fail( QString( "format %1 is not supported by this version" ).arg( songJson["format"].toInt() ) ); }
+		if( songJson["format"].toInt() < 1 || songJson["format"].toInt() > FormatVersion ) { fail( QString( "format %1 is not supported by this version" ).arg( songJson["format"].toInt() ) ); }
 		between( songJson["tempo"], 10, 999, "tempo" );
 		between( songJson["volume"], 0, 200, "volume" );
 		between( songJson["transpose"], -12, 12, "transpose" );
@@ -1311,9 +1399,26 @@ QDomDocument ModularProject::join( const Parts & parts, QStringList & errors )
 	guarded( "mixer.json", [&]() {
 		mixer = parsed( parts, file );
 		allowKeys( mixer, { "channels" } );
-		const QList<QDomElement> channels = children( song.firstChildElement( "fxmixer" ), "fxchannel" );
-		const QJsonArray wanted = mixer["channels"].toArray();
-		if( wanted.size() != channels.size() ) { fail( "channels are added and removed in LMMS" ); }
+		QList<QDomElement> channels = children( song.firstChildElement( "fxmixer" ), "fxchannel" );
+		QJsonArray wanted = mixer["channels"].toArray();
+		if( wanted.size() < channels.size() ) { fail( "channels are removed in LMMS; a new one goes at the end" ); }
+		for( int i = channels.size(); i < wanted.size(); ++i )
+		{
+			QDomElement added = doc.createElement( "fxchannel" ), send = doc.createElement( "send" );
+			const QJsonObject one = wanted[i].toObject();
+			if( one["number"].toInt() != i ) { fail( QString( "the number of the new channel must be %1" ).arg( i ) ); }
+			added.setAttribute( "num", i );
+			added.setAttribute( "volume", 1 );
+			added.setAttribute( "muted", 0 );
+			added.setAttribute( "soloed", 0 );
+			added.appendChild( doc.createElement( "fxchain" ) ).toElement().setAttribute( "numofeffects", 0 );
+			send.setAttribute( "channel", 0 );
+			send.setAttribute( "amount", 1 );
+			added.appendChild( send );
+			song.firstChildElement( "fxmixer" ).appendChild( added );
+			channels << added;
+			wanted[i] = over( QJsonObject{ { "volume", 1 }, { "muted", false } }, one );
+		}
 		for( int i = 0; i < channels.size(); ++i )
 		{
 			const QJsonObject one = wanted[i].toObject();
@@ -1337,7 +1442,7 @@ QDomDocument ModularProject::join( const Parts & parts, QStringList & errors )
 		guarded( name, [&]() {
 			if( listed.contains( name ) ) { fail( "it is listed twice in song.json" ); }
 			listed << name;
-			const QJsonObject json = parsed( parts, name );
+			QJsonObject json = parsed( parts, name );
 			QDomElement shell;
 			if( parts.contains( internalFile( name ) ) )
 			{
@@ -1345,19 +1450,32 @@ QDomDocument ModularProject::join( const Parts & parts, QStringList & errors )
 			}
 			else
 			{
-				// a new track starts as a copy of one that plays the same instrument
+				// a new track starts as a copy of one that plays the same instrument, or as LMMS creates it
 				const QString plugin = json["plugin"].toString(), instrument = json["instrument"].toString();
 				for( auto it = parts.begin(); shell.isNull() && it != parts.end(); ++it )
 				{
 					if( !it.key().startsWith( inBeats ? "drums/" : "tracks/" ) || !parts.contains( internalFile( it.key() ) ) ) { continue; }
 					const QJsonObject other = QJsonDocument::fromJson( it.value() ).object();
-					if( other["instrument"].toString() == instrument && other["plugin"].toString() == plugin && other["type"] == json["type"] &&
-						other["effects"].toArray().size() == json["effects"].toArray().size() )
+					if( other["instrument"].toString() == instrument && other["plugin"].toString() == plugin && other["type"] == json["type"] )
 					{
 						shell = xmlOf( doc, parts, internalFile( it.key() ) );
 					}
 				}
-				if( shell.isNull() ) { fail( "no track has that instrument with as many effects to copy; add the track in LMMS" ); }
+				QJsonObject usual = { { "volume", 100 }, { "pan", 0 }, { "channel", 0 }, { "muted", false } };
+				if( shell.isNull() )
+				{
+					if( json["type"].toString() != "instrument" ) { fail( "no track of that type to copy; add it in LMMS" ); }
+					QString error;
+					const QDomElement track = PluginCatalog::track( doc, instrument, plugin, error );
+					if( track.isNull() ) { fail( error ); }
+					const TrackJson fresh = trackJson( track, barTicks, inBeats, 0 );
+					shell = fresh.shell;
+					usual = fresh.json;
+					usual.remove( "blocks" );
+				}
+				const QJsonObject knobs = over( usual["knobs"].toObject(), json["knobs"].toObject() );
+				json = over( usual, json );
+				json["knobs"] = knobs;
 			}
 			track = trackXml( doc, json, shell, barTicks, inBeats );
 		} );
@@ -1462,6 +1580,17 @@ QDomDocument ModularProject::join( const Parts & parts, QStringList & errors )
 		}
 	}
 	return doc;
+}
+
+
+void ModularProject::refit( const QDomDocument & project )
+{
+	const QDomNodeList all = project.elementsByTagName( "instrument" );
+	for( int i = 0; i < all.count(); ++i )
+	{
+		const QDomElement one = all.item( i ).toElement();
+		if( PluginCatalog::needsRefit( one ) ) { PluginCatalog::refit( one ); }
+	}
 }
 
 
@@ -1708,6 +1837,7 @@ int ModularProject::commandLine( const QString & action, const QStringList & arg
 		for( const QString & error : errors ) { say( stderr, error ); }
 		if( !errors.isEmpty() ) { return EXIT_FAILURE; }
 		if( action == "check" ) { say( stdout, "ok" ); return EXIT_SUCCESS; }
+		refit( whole );
 		QSaveFile file( out );
 		if( !file.open( QIODevice::WriteOnly ) || file.write( whole.toByteArray( 2 ) ) < 0 || !file.commit() )
 		{

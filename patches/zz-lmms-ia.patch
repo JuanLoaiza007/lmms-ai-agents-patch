@@ -1,3 +1,17 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index de19c45..9ff9234 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -471,6 +471,9 @@ ENDIF(LMMS_BUILD_WIN32)
+ 
+ 
+ # check for libsamplerate
++# descriptions of the LV2 instruments a Carla rack can load
++PKG_CHECK_MODULES(LILV REQUIRED lilv-0)
++
+ PKG_CHECK_MODULES(SAMPLERATE REQUIRED samplerate>=0.1.8)
+ 
+ # set compiler flags
 diff --git a/data/CMakeLists.txt b/data/CMakeLists.txt
 index e80bb1b..7320c53 100644
 --- a/data/CMakeLists.txt
@@ -52,11 +66,79 @@ index 08c99af..dc655f5 100644
  	friend class LmmsCore;
  	friend class SongEditor;
  	friend class mainWindow;
+diff --git a/plugins/carlabase/carla.cpp b/plugins/carlabase/carla.cpp
+index 0029a6b..65decc4 100644
+--- a/plugins/carlabase/carla.cpp
++++ b/plugins/carlabase/carla.cpp
+@@ -35,10 +35,12 @@
+ #include <QFileDialog>
+ #include <QFileInfo>
+ #include <QPushButton>
++#include <QTemporaryFile>
+ #include <QTimerEvent>
+ #include <QVBoxLayout>
+ 
+ #include <cstring>
++#include <dlfcn.h>
+ 
+ #include "embed.cpp"
+ 
+@@ -129,11 +131,41 @@ static const char* host_ui_save_file(NativeHostHandle, bool isDir, const char* t
+ 
+ // -----------------------------------------------------------------------
+ 
++// Carla lists the LV2 plugins once for each copy of its library. When one has been installed
++// or rebuilt "carlaGeneration" grows, and racks created from then on use a new copy. The
++// older ones stay loaded: other tracks may be playing them.
++static const NativePluginDescriptor* carlaDescriptor(const bool isPatchbay)
++{
++    typedef const NativePluginDescriptor* (*GetDescriptor)();
++    static int loaded = 0;
++    static void* library = NULL;
++    const int generation = qApp->property("carlaGeneration").toInt();
++
++    if (generation != loaded)
++    {
++        loaded = generation;
++        QFile original(carla_get_library_filename());
++        QTemporaryFile copy(QDir::tempPath() + "/lmms-ia-XXXXXX.so");
++        if (original.open(QIODevice::ReadOnly) && copy.open() && copy.write(original.readAll()) == original.size() && copy.flush())
++        {
++            void* const fresh = dlopen(copy.fileName().toLocal8Bit().constData(), RTLD_NOW | RTLD_LOCAL);
++            if (fresh != NULL) { library = fresh; }
++            else { qWarning("%s", dlerror()); }
++        }
++    }
++    if (library != NULL)
++    {
++        const GetDescriptor get = (GetDescriptor) dlsym(library, isPatchbay ? "carla_get_native_patchbay_plugin" : "carla_get_native_rack_plugin");
++        if (get != NULL) { return get(); }
++    }
++    return isPatchbay ? carla_get_native_patchbay_plugin() : carla_get_native_rack_plugin();
++}
++
+ CarlaInstrument::CarlaInstrument(InstrumentTrack* const instrumentTrack, const Descriptor* const descriptor, const bool isPatchbay)
+     : Instrument(instrumentTrack, descriptor),
+       kIsPatchbay(isPatchbay),
+       fHandle(NULL),
+-      fDescriptor(isPatchbay ? carla_get_native_patchbay_plugin() : carla_get_native_rack_plugin()),
++      fDescriptor(carlaDescriptor(isPatchbay)),
+       fMidiEventCount(0)
+ {
+     fHost.handle      = this;
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index baa4a4a..78273b6 100644
+index baa4a4a..06ed3de 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
-@@ -88,7 +88,10 @@ SET(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)
+@@ -55,6 +55,7 @@ INCLUDE_DIRECTORIES(
+ 	${JACK_INCLUDE_DIRS}
+ 	${SAMPLERATE_INCLUDE_DIRS}
+ 	${SNDFILE_INCLUDE_DIRS}
++	${LILV_INCLUDE_DIRS}
+ 	${SNDIO_INCLUDE_DIRS}
+ )
+ 
+@@ -88,7 +89,10 @@ SET(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)
  # ADD_LIBRARY's OBJECT is only supported in CMake >=2.8.8
  IF(CMAKE_VERSION VERSION_GREATER "2.8.7")
  
@@ -68,7 +150,15 @@ index baa4a4a..78273b6 100644
  		${LMMS_SRCS}
  		${LMMS_INCLUDES}
  		${LMMS_UI_OUT}
-@@ -171,6 +174,13 @@ IF(LMMS_BUILD_MSYS AND CMAKE_BUILD_TYPE STREQUAL "Debug")
+@@ -145,6 +149,7 @@ SET(LMMS_REQUIRED_LIBS ${LMMS_REQUIRED_LIBS}
+ 	${LAME_LIBRARIES}
+ 	${SAMPLERATE_LIBRARIES}
+ 	${SNDFILE_LIBRARIES}
++	${LILV_LIBRARIES}
+ 	${EXTRA_LIBRARIES}
+ 	rpmalloc
+ )
+@@ -171,6 +176,13 @@ IF(LMMS_BUILD_MSYS AND CMAKE_BUILD_TYPE STREQUAL "Debug")
  	TARGET_LINK_LIBRARIES(lmms QtCore4 QtGui4 QtXml4)
  ENDIF()
  
@@ -83,10 +173,10 @@ index baa4a4a..78273b6 100644
  IF(LMMS_BUILD_WIN32)
  	SET_TARGET_PROPERTIES(lmms PROPERTIES
 diff --git a/src/core/CMakeLists.txt b/src/core/CMakeLists.txt
-index c884099..5cb9b9f 100644
+index c884099..dee5f6b 100644
 --- a/src/core/CMakeLists.txt
 +++ b/src/core/CMakeLists.txt
-@@ -34,11 +34,13 @@ set(LMMS_SRCS
+@@ -34,11 +34,15 @@ set(LMMS_SRCS
  	core/LadspaControl.cpp
  	core/LadspaManager.cpp
  	core/LfoController.cpp
@@ -97,6 +187,8 @@ index c884099..5cb9b9f 100644
  	core/MeterModel.cpp
  	core/Mixer.cpp
 +	core/ModularProject.cpp
++	core/PluginCatalog.cpp
++	core/InstrumentBuilder.cpp
  	core/MixerProfiler.cpp
  	core/MixerWorkerThread.cpp
  	core/MixHelpers.cpp
@@ -128,7 +220,7 @@ index 2ed0f83..e9b7c24 100644
  	if ( QFileInfo( QDir::home().absolutePath() + "/lmms/projects/" ).exists() )
                  m_workingDir = QDir::home().absolutePath() + "/lmms/";
 diff --git a/src/core/DataFile.cpp b/src/core/DataFile.cpp
-index 47df256..3714d49 100644
+index 47df256..6181db8 100644
 --- a/src/core/DataFile.cpp
 +++ b/src/core/DataFile.cpp
 @@ -38,6 +38,7 @@
@@ -139,7 +231,7 @@ index 47df256..3714d49 100644
  #include "LocaleHelper.h"
  #include "PluginFactory.h"
  #include "ProjectVersion.h"
-@@ -1077,6 +1078,24 @@ void DataFile::loadData( const QByteArray & _data, const QString & _sourceFile )
+@@ -1077,6 +1078,25 @@ void DataFile::loadData( const QByteArray & _data, const QString & _sourceFile )
  		}
  	}
  
@@ -158,6 +250,7 @@ index 47df256..3714d49 100644
 +			}
 +			return;
 +		}
++		ModularProject::refit( whole );
 +		setContent( whole.toByteArray() );
 +	}
 +
@@ -261,7 +354,7 @@ index cffe234..7e6df26 100644
  	{
  		TextFloat::displayMessage( tr( "Project saved" ),
 diff --git a/src/core/main.cpp b/src/core/main.cpp
-index f04a02b..6aaf7ea 100644
+index f04a02b..ba1ba24 100644
 --- a/src/core/main.cpp
 +++ b/src/core/main.cpp
 @@ -30,6 +30,7 @@
@@ -272,7 +365,7 @@ index f04a02b..6aaf7ea 100644
  #include <QLocale>
  #include <QTimer>
  #include <QTranslator>
-@@ -63,8 +64,10 @@
+@@ -63,8 +64,11 @@
  #include "Engine.h"
  #include "GuiApplication.h"
  #include "ImportFilter.h"
@@ -280,10 +373,11 @@ index f04a02b..6aaf7ea 100644
  #include "MainWindow.h"
  #include "MixHelpers.h"
 +#include "ModularProject.h"
++#include "PluginCatalog.h"
  #include "OutputSettings.h"
  #include "ProjectRenderer.h"
  #include "RenderManager.h"
-@@ -124,6 +127,10 @@ void printHelp()
+@@ -124,6 +128,12 @@ void printHelp()
  		"  upgrade <in> [out]                    Upgrade file <in> and save as <out>\n"
  		"                                        Standard out is used if no output file\n"
  		"                                        is specifed\n"
@@ -291,10 +385,12 @@ index f04a02b..6aaf7ea 100644
 +		"  join <in> <out>                       Store a modular project in a single file\n"
 +		"  check <project>                       Validate the files of a modular project\n"
 +		"  sync <project>                        Exchange changes with the LMMS that has it open\n"
++		"  plugins [name]                        List instruments and effects, or the knobs of one\n"
++		"  instrument <file.dsp> ...             Compile Faust instruments, test and install them\n"
  		"\nGlobal options:\n"
  		"      --allowroot                Bypass root user startup check (use with\n"
  		"          caution).\n"
-@@ -195,6 +202,9 @@ void fileCheck( QString &file )
+@@ -195,6 +205,9 @@ void fileCheck( QString &file )
  
  int main( int argc, char * * argv )
  {
@@ -304,33 +400,34 @@ index f04a02b..6aaf7ea 100644
  	// initialize memory managers
  	NotePlayHandleManager::init();
  
-@@ -218,7 +228,8 @@ int main( int argc, char * * argv )
+@@ -218,7 +231,8 @@ int main( int argc, char * * argv )
  
  		if( arg == "--help"    || arg == "-h" ||
  		    arg == "--version" || arg == "-v" ||
 -		    arg == "render" || arg == "--render" || arg == "-r" )
 +		    arg == "render" || arg == "--render" || arg == "-r" ||
-+		    ( i == 1 && ModularProject::isCommand( arg ) ) )
++		    ( i == 1 && ( ModularProject::isCommand( arg ) || PluginCatalog::isCommand( arg ) ) ) )
  		{
  			coreOnly = true;
  		}
-@@ -283,6 +294,15 @@ int main( int argc, char * * argv )
+@@ -283,6 +297,16 @@ int main( int argc, char * * argv )
  			printHelp();
  			return EXIT_SUCCESS;
  		}
-+		else if( i == 1 && ModularProject::isCommand( arg ) )
++		else if( i == 1 && ( ModularProject::isCommand( arg ) || PluginCatalog::isCommand( arg ) ) )
 +		{
 +			QStringList files;
 +			while( ++i < argc )
 +			{
 +				files << QString::fromLocal8Bit( argv[i] );
 +			}
-+			return ModularProject::commandLine( arg, files );
++			return PluginCatalog::isCommand( arg ) ? PluginCatalog::commandLine( arg, files ) :
++								ModularProject::commandLine( arg, files );
 +		}
  		else if( arg == "upgrade" || arg == "--upgrade" || arg  == "-u")
  		{
  			++i;
-@@ -757,6 +777,7 @@ int main( int argc, char * * argv )
+@@ -757,6 +781,7 @@ int main( int argc, char * * argv )
  	else // otherwise, start the GUI
  	{
  		new GuiApplication();

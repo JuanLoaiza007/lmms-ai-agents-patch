@@ -27,7 +27,7 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["name", "knobs"],
+        "required": ["name"],
         "properties": { "name": { "type": "string" }, "on": { "type": "boolean" }, "wet": { "type": "number" }, "knobs": { "$ref": "#/$defs/knobs" } },
         "additionalProperties": false
       }
@@ -71,7 +71,8 @@
         "note": { "type": "string" },
         "type": { "enum": ["instrument", "sample", "event", "video", "automation"] },
         "instrument": { "type": "string" },
-        "plugin": { "type": "string" },
+        "plugin": { "description": "The LV2 instrument, when the instrument is carlarack", "type": "string" },
+        "file": { "description": "The sound the instrument plays, if it plays one", "type": "string" },
         "volume": { "type": "number", "minimum": 0, "maximum": 200 },
         "pan": { "type": "number", "minimum": -100, "maximum": 100 },
         "channel": { "type": "integer", "minimum": 0 },
@@ -123,7 +124,7 @@
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["name", "number", "effects"],
+            "required": ["name", "number"],
             "properties": { "name": { "type": "string" }, "number": { "type": "integer" }, "volume": { "type": "number" }, "muted": { "type": "boolean" }, "effects": { "$ref": "#/$defs/effects" } },
             "additionalProperties": false
           }
@@ -135,7 +136,7 @@
       "type": "object",
       "required": ["format", "tempo", "volume", "transpose", "tracks", "drums"],
       "properties": {
-        "format": { "const": 1 },
+        "format": { "enum": [1, 2] },
         "tempo": { "type": "number", "minimum": 10, "maximum": 999 },
         "volume": { "type": "number", "minimum": 0, "maximum": 200 },
         "transpose": { "type": "number", "minimum": -12, "maximum": 12 },

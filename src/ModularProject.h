@@ -32,7 +32,7 @@ public:
 		QStringList drums;
 	} ;
 
-	static const int FormatVersion = 1;
+	static const int FormatVersion = 2;	// 2 added "file"; 1 is still read
 
 	static bool isIndex( const QDomDocument & doc );
 	static QString partsDir( const QString & projectFile, const QDomDocument & index );
@@ -43,6 +43,8 @@ public:
 	static Parts split( const QDomDocument & project, const Names & names = Names() );
 	static QDomDocument join( const Parts & parts, QStringList & errors );
 	static Names names( const Parts & parts );
+	//! For a song about to be played: its LV2 instruments may have been rebuilt since
+	static void refit( const QDomDocument & project );
 
 	static Parts readParts( const QString & dir );
 	//! Writes only the parts that differ, each one atomically

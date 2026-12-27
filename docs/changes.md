@@ -1,9 +1,10 @@
 # What the patch changes and how it was made
 
-LMMS-IA adds two things to LMMS 1.2.2:
+LMMS-IA adds three things to LMMS 1.2.2:
 
 1. [Modular projects](#1-modular-projects): the song is stored in small files.
 2. [Live editing](#2-live-editing): changes to those files reach the open song.
+3. [Instruments](#3-instruments): agents can add and create them.
 
 The sound engine, the instruments and the windows of LMMS stay the same, except for the *Save as* options.
 
@@ -39,7 +40,7 @@ What is edited often goes in JSON: notes, knobs, volumes, beats and effects. The
 | `DataFile.cpp` | Joins the files when opening an index |
 | `Song.cpp` | Saves modular projects as files. LMMS no longer stays in its loading state when a project cannot be opened |
 | `MainWindow.cpp` | *Save as* offers a modular project or a single file |
-| `main.cpp` | `split`, `join`, `check` and `sync` commands. XML attributes keep the same order in every run, so Git only shows real changes |
+| `main.cpp` | The commands. XML attributes keep the same order in every run, so Git only shows real changes |
 
 ## 2. Live editing
 
@@ -84,6 +85,36 @@ Changes go into the LMMS history. When an instrument or effect was restored, eac
 | `Song.h` | Gives `LiveSync` access to the tempo, master volume and master pitch |
 | `ProjectJournal.cpp` | Undo and redo wait for the sound engine |
 
+## 3. Instruments
+
+### The problem
+
+An instrument has dozens of values that only LMMS knows, so a file written from outside could not add one. And a plugin that is compiled again is not noticed until LMMS is restarted.
+
+### How it was made
+
+- **Catalog** (`PluginCatalog`): LMMS starts each instrument or effect once, in a separate process, stores its initial state and moves every knob to learn its name and range. The answer is kept in `~/.cache/lmms-ia`. LV2 plugins already describe themselves, so their description is read.
+- **Adding:** what the JSON leaves out is taken from the catalog.
+- **Compiling** (`InstrumentBuilder`): `faust2lv2` compiles in a temporary folder. Before installing, three notes are played and measured; an instrument that is silent, too loud or broken is discarded. The new folder replaces the old one in two renames.
+
+### Rebuilt instruments in an open song
+
+`LiveSync` watches the LV2 instruments used by the song. When one changes, its tracks load it again. Two things were in the way:
+
+- **Carla lists the plugins only once.** LMMS loads a second copy of the Carla library, which lists them again. Earlier copies stay in memory until LMMS closes, because other tracks may be using them.
+- **The system does not load the same library twice.** Each compilation gives its library a different file name. The identity of the plugin does not change, so songs still find it.
+
+Knob values are kept by name, because Faust renumbers them when one is added. The same is done when opening a song that was saved before the instrument was rebuilt.
+
+### Changes in LMMS
+
+| File | Change |
+|---|---|
+| `carlabase/carla.cpp` | Loads a new copy of Carla when a plugin was installed or rebuilt |
+| `main.cpp` | `plugins` and `instrument` commands |
+| `DataFile.cpp` | Adapts the knobs of rebuilt instruments when opening |
+| `CMakeLists.txt` | Uses `lilv` to read the LV2 descriptions |
+
 ## Shared changes
 
 | File | Change |
@@ -98,7 +129,7 @@ Changes go into the LMMS history. When an instrument or effect was restored, eac
 | Test | What it does |
 |---|---|
 | `tests/roundtrip.py` | Converts projects to modular and back, and compares them with its own code instead of the patch's |
-| `tests/live.cpp` | Opens the real LMMS without a window and changes the song from inside and outside: conflicts, broken files, undo and changes during playback |
+| `tests/live.cpp` | Opens the real LMMS without a window and changes the song from inside and outside: conflicts, broken files, undo and changes during playback. It also adds instruments, effects, drums and channels, and compiles an instrument twice while it plays |
 | `tests/schema.py` | Compares the files with the JSON schema |
 
 `./build.sh --test` runs the first two.
