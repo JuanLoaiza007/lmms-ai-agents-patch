@@ -1,18 +1,16 @@
 # LMMS AI Agents Patch
 
-> **English:** an unofficial patch for LMMS 1.2.2, not a fork. It splits songs into small JSON files and applies file changes to the open song, so a person and an AI agent can work on it at the same time. The documentation is in Spanish; commands and messages are in English.
+An unofficial patch for LMMS 1.2.2 that lets a person edit a song in LMMS while an AI agent edits the files of the same song. The interface stays the same.
 
-Parche no oficial para LMMS 1.2.2: una persona edita una canción en LMMS mientras una IA edita los archivos de la misma canción. La interfaz es la de siempre.
+- **Modular projects:** the `.mmp` is a short index and the song lives in small JSON files.
+- **Live editing:** changes to the files appear in the open song without reloading it, and Ctrl+Z undoes them.
+- **Both ways:** songs convert to and from the official LMMS without losing anything.
 
-No es un fork: aquí solo están los cambios. `build.sh` descarga LMMS de su sitio oficial, comprueba la descarga, aplica el parche e instala el resultado como un programa aparte, `lmms-ia`.
+This is not a fork: the repository only holds the changes. `build.sh` downloads LMMS from its official release, verifies the download, applies the patch and installs the result as a separate program, `lmms-ia`.
 
-- **Proyectos modulares:** el `.mmp` es un índice corto y la canción vive en archivos JSON pequeños.
-- **Edición a la vez:** lo que cambia en los archivos aparece en la canción abierta, sin recargarla. Se deshace con Ctrl+Z.
-- **Ida y vuelta** con el LMMS oficial, sin perder nada.
+## Install
 
-## Instalar
-
-Probado en CachyOS; en Arch Linux debería funcionar igual.
+Tested on CachyOS; it should work the same on Arch Linux.
 
 ```
 git clone https://github.com/JuanLoaiza007/lmms-ai-agents-patch.git
@@ -21,48 +19,51 @@ sudo pacman -S --needed lmms cmake ninja boost lv2 stk carla qt5-tools
 ./build.sh
 ```
 
-Se abre desde el menú o con `lmms-ia`, y queda junto al LMMS oficial y con su propia configuración (`~/.lmms-iarc.xml`). Para quitarlo, borrar `~/.local/opt/lmms-ia`, `~/.local/bin/lmms-ia` y `~/.local/share/applications/lmms-ia.desktop`. Sin `qt5-tools` funciona igual, con los menús en inglés.
+Open it from the menu or with `lmms-ia`. It sits beside the official LMMS and keeps its own settings in `~/.lmms-iarc.xml`. Without `qt5-tools` it works the same, with menus in English only.
 
-## Usar
+To uninstall it, delete `~/.local/opt/lmms-ia`, `~/.local/bin/lmms-ia` and `~/.local/share/applications/lmms-ia.desktop`.
 
-| Quiero | Cómo |
+## Use
+
+| To | Do this |
 |---|---|
-| Crear una canción modular | Guardarla: es lo normal en proyectos nuevos |
-| Pasar una canción de LMMS a modular | Archivo > Guardar como > *Modular project*, o `lmms-ia split vieja.mmp nueva.mmp` |
-| Pasarla a LMMS oficial | Guardar como > *Single file, for any LMMS*, o `lmms-ia join modular.mmp completa.mmp` |
-| Comprobar los archivos | `lmms-ia check cancion.mmp` |
-| Que la IA reciba lo que no has guardado | `lmms-ia sync cancion.mmp`: LMMS toma los cambios de los archivos y guarda los tuyos |
+| Create a modular song | Save it: new projects are modular by default |
+| Make an LMMS song modular | *Save as* > *Modular project*, or `lmms-ia split old.mmp new.mmp` |
+| Take it back to the official LMMS | *Save as* > *Single file, for any LMMS*, or `lmms-ia join modular.mmp single.mmp` |
+| Check the files | `lmms-ia check song.mmp` |
+| Give the agent your unsaved changes | `lmms-ia sync song.mmp`: LMMS takes the changes in the files and saves yours |
 
-- Un `.mmp` normal se abre y se guarda como siempre; solo cambia si lo pides.
-- Para mover una canción, llevar el `.mmp` y su carpeta `.parts`.
-- El LMMS oficial no abre el índice modular: hay que convertirlo antes.
+- An ordinary `.mmp` opens and saves as always. It only becomes modular if you ask.
+- To move a song, take the `.mmp` and its `.parts` folder.
+- The official LMMS cannot open a modular index: convert it first.
+- Tracks, knobs and sections keep the names you give them, in any language.
 
-### Si los dos cambian lo mismo
+### If you both change the same thing
 
-Se queda tu versión y LMMS pregunta si prefieres la de la IA. La suya se guarda en `.parts/conflicts/`. Un archivo con errores no cambia nada en la canción.
+Your version stays and LMMS asks whether you prefer the agent's, which is kept in `.parts/conflicts/`. A file with errors changes nothing in the song.
 
-### Límites
+### Limits
 
-- Los efectos, canales de mezcla e instrumentos se añaden y quitan en LMMS; en los archivos se cambian sus valores.
-- Al cambiar un efecto, su eco o reverberación se corta un instante.
-- Cada cambio de la IA es un paso de Ctrl+Z, con dos excepciones: los efectos de la mezcla, y las pistas y ritmos añadidos o borrados.
-- Sin plugins VST ni ZynAddSubFX: se compila sin ellos.
+- Effects, mixer channels and instruments are added and removed in LMMS; the files change their values.
+- Changing an effect cuts its echo or reverb for a moment.
+- Each change by the agent is one Ctrl+Z step, except for mixer effects and for tracks and beats that were added or removed.
+- VST plugins and ZynAddSubFX are not included in the build.
 
-## Para una IA
+## For AI agents
 
-Leer [docs/formato.md](docs/formato.md).
+Read [docs/format.md](docs/format.md).
 
-## Desarrollo
+## Development
 
-Qué cambia en LMMS, cómo se hizo y por qué: [docs/cambios.md](docs/cambios.md).
+What changes in LMMS, how it was made and why: [docs/changes.md](docs/changes.md).
 
-- `src/`: el código nuevo. `ModularProject` convierte; `LiveSync` mantiene al día la canción abierta.
-- `patches/`: los tres primeros son los arreglos de Arch para compilar la 1.2.2; `zz-lmms-ia.patch` conecta `src/` con LMMS.
-- `schema/`: esquema JSON de los archivos.
-- `./build.sh --test`: convierte los proyectos de ejemplo ida y vuelta, y edita una canción por dentro y por fuera en el LMMS real, sin ventana.
+- `src/`: the new code. `ModularProject` converts; `LiveSync` keeps the open song up to date.
+- `patches/`: three fixes from Arch Linux to compile 1.2.2, and `zz-lmms-ia.patch`, which connects `src/` to LMMS.
+- `schema/`: JSON schema of the files.
+- `./build.sh --test`: converts the demo projects both ways, and edits a song from inside and outside the real LMMS, without a window.
 
-Para cambiar el parche: editar `build/lmms`, compilar con `./build.sh --export && ./build.sh --test`.
+To change the patch, edit `build/lmms` and run `./build.sh --export && ./build.sh --test`.
 
-## Licencia y créditos
+## License and credits
 
-GPL 2 o posterior, como LMMS. [LMMS](https://lmms.io) es obra de sus autores, que no participan en este parche: los fallos de `lmms-ia` se avisan aquí, no a ellos. Los tres arreglos de compilación vienen del [paquete de Arch Linux](https://gitlab.archlinux.org/archlinux/packaging/packages/lmms).
+GPL 2 or later, like LMMS. [LMMS](https://lmms.io) is the work of its authors, who are not involved in this patch: report `lmms-ia` bugs here, not to them. The three build fixes come from the [Arch Linux package](https://gitlab.archlinux.org/archlinux/packaging/packages/lmms).
