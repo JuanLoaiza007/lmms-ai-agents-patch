@@ -1,0 +1,383 @@
+diff --git a/data/CMakeLists.txt b/data/CMakeLists.txt
+index e80bb1b..7320c53 100644
+--- a/data/CMakeLists.txt
++++ b/data/CMakeLists.txt
+@@ -1,5 +1,7 @@
+ ADD_SUBDIRECTORY(backgrounds)
+-ADD_SUBDIRECTORY(locale)
++IF(Qt5LinguistTools_FOUND)
++	ADD_SUBDIRECTORY(locale)
++ENDIF()
+ ADD_SUBDIRECTORY(presets)
+ ADD_SUBDIRECTORY(projects)
+ ADD_SUBDIRECTORY(samples)
+diff --git a/include/ConfigManager.h b/include/ConfigManager.h
+index 997d7f2..746f609 100644
+--- a/include/ConfigManager.h
++++ b/include/ConfigManager.h
+@@ -178,7 +178,7 @@ public:
+ 
+ 	const QString recoveryFile() const
+ 	{
+-		return m_workingDir + "recover.mmp";
++		return m_workingDir + "recover-ia.mmp";
+ 	}
+ 	
+ 	const QString & version() const
+diff --git a/include/Song.h b/include/Song.h
+index 08c99af..dc655f5 100644
+--- a/include/Song.h
++++ b/include/Song.h
+@@ -38,6 +38,7 @@
+ 
+ 
+ class AutomationTrack;
++class DataFile;
+ class Pattern;
+ class TimeLineWidget;
+ 
+@@ -228,6 +229,7 @@ public:
+ 	bool guiSaveProject();
+ 	bool guiSaveProjectAs( const QString & filename );
+ 	bool saveProjectFile( const QString & filename );
++	void saveTo( DataFile & dataFile );
+ 
+ 	const QString & projectFileName() const
+ 	{
+@@ -397,6 +399,7 @@ private:
+ 	VstSyncController m_vstSyncController;
+ 
+ 
++	friend class LiveSync;
+ 	friend class LmmsCore;
+ 	friend class SongEditor;
+ 	friend class mainWindow;
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index baa4a4a..78273b6 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -88,7 +88,10 @@ SET(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)
+ # ADD_LIBRARY's OBJECT is only supported in CMake >=2.8.8
+ IF(CMAKE_VERSION VERSION_GREATER "2.8.7")
+ 
+-	ADD_LIBRARY(lmmsobjs OBJECT
++	# LMMS is built without exceptions; this file only throws and catches its own
++SET_SOURCE_FILES_PROPERTIES(core/ModularProject.cpp PROPERTIES COMPILE_FLAGS "-fexceptions")
++
++ADD_LIBRARY(lmmsobjs OBJECT
+ 		${LMMS_SRCS}
+ 		${LMMS_INCLUDES}
+ 		${LMMS_UI_OUT}
+@@ -171,6 +174,13 @@ IF(LMMS_BUILD_MSYS AND CMAKE_BUILD_TYPE STREQUAL "Debug")
+ 	TARGET_LINK_LIBRARIES(lmms QtCore4 QtGui4 QtXml4)
+ ENDIF()
+ 
++# The real program without a screen, driven by the LMMS-IA tests
++IF(LIVE_TEST_SOURCE)
++	ADD_EXECUTABLE(lmms-live-test EXCLUDE_FROM_ALL ${LIVE_TEST_SOURCE} $<TARGET_OBJECTS:lmmsobjs>)
++	TARGET_LINK_LIBRARIES(lmms-live-test ${LMMS_REQUIRED_LIBS})
++	SET_TARGET_PROPERTIES(lmms-live-test PROPERTIES ENABLE_EXPORTS ON RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
++ENDIF()
++
+ # Install
+ IF(LMMS_BUILD_WIN32)
+ 	SET_TARGET_PROPERTIES(lmms PROPERTIES
+diff --git a/src/core/CMakeLists.txt b/src/core/CMakeLists.txt
+index c884099..5cb9b9f 100644
+--- a/src/core/CMakeLists.txt
++++ b/src/core/CMakeLists.txt
+@@ -34,11 +34,13 @@ set(LMMS_SRCS
+ 	core/LadspaControl.cpp
+ 	core/LadspaManager.cpp
+ 	core/LfoController.cpp
++	core/LiveSync.cpp
+ 	core/LocklessAllocator.cpp
+ 	core/MemoryHelper.cpp
+ 	core/MemoryManager.cpp
+ 	core/MeterModel.cpp
+ 	core/Mixer.cpp
++	core/ModularProject.cpp
+ 	core/MixerProfiler.cpp
+ 	core/MixerWorkerThread.cpp
+ 	core/MixHelpers.cpp
+diff --git a/src/core/ConfigManager.cpp b/src/core/ConfigManager.cpp
+index 2ed0f83..e9b7c24 100644
+--- a/src/core/ConfigManager.cpp
++++ b/src/core/ConfigManager.cpp
+@@ -54,7 +54,7 @@ ConfigManager * ConfigManager::s_instanceOfMe = NULL;
+ 
+ 
+ ConfigManager::ConfigManager() :
+-	m_lmmsRcFile( QDir::home().absolutePath() +"/.lmmsrc.xml" ),
++	m_lmmsRcFile( QDir::home().absolutePath() +"/.lmms-iarc.xml" ),
+ 	#if QT_VERSION >= 0x050000
+ 	m_workingDir( QStandardPaths::writableLocation( QStandardPaths::DocumentsLocation ) + "/lmms/"),
+ 	#else
+@@ -67,6 +67,13 @@ ConfigManager::ConfigManager() :
+ 	m_sf2Dir( m_workingDir + SF2_PATH ),
+ 	m_version( defaultVersion() )
+ {
++	// start with the settings of the official LMMS; afterwards each one keeps its own
++	const QString official = QDir::home().absolutePath() + "/.lmmsrc.xml";
++	if( !QFile::exists( m_lmmsRcFile ) && QFile::exists( official ) )
++	{
++		QFile::copy( official, m_lmmsRcFile );
++	}
++
+ 	// Detect < 1.2.0 working directory as a courtesy
+ 	if ( QFileInfo( QDir::home().absolutePath() + "/lmms/projects/" ).exists() )
+                 m_workingDir = QDir::home().absolutePath() + "/lmms/";
+diff --git a/src/core/DataFile.cpp b/src/core/DataFile.cpp
+index 47df256..3714d49 100644
+--- a/src/core/DataFile.cpp
++++ b/src/core/DataFile.cpp
+@@ -38,6 +38,7 @@
+ #include "Effect.h"
+ #include "embed.h"
+ #include "GuiApplication.h"
++#include "ModularProject.h"
+ #include "LocaleHelper.h"
+ #include "PluginFactory.h"
+ #include "ProjectVersion.h"
+@@ -1077,6 +1078,24 @@ void DataFile::loadData( const QByteArray & _data, const QString & _sourceFile )
+ 		}
+ 	}
+ 
++	if( ModularProject::isIndex( *this ) )
++	{
++		QStringList errors;
++		const QDomDocument whole = ModularProject::join( ModularProject::readParts(
++				ModularProject::partsDir( _sourceFile, *this ) ), errors );
++		if( !errors.isEmpty() )
++		{
++			const QString text = errors.join( "\n" );
++			fprintf( stderr, "%s\n", text.toUtf8().constData() );
++			if( gui )
++			{
++				QMessageBox::critical( NULL, SongEditor::tr( "Error in file" ), text );
++			}
++			return;
++		}
++		setContent( whole.toByteArray() );
++	}
++
+ 	QDomElement root = documentElement();
+ 	m_type = type( root.attribute( "type" ) );
+ 	m_head = root.elementsByTagName( "head" ).item( 0 ).toElement();
+diff --git a/src/core/ProjectJournal.cpp b/src/core/ProjectJournal.cpp
+index e3cd362..902de6a 100644
+--- a/src/core/ProjectJournal.cpp
++++ b/src/core/ProjectJournal.cpp
+@@ -25,6 +25,7 @@
+ #include <cstdlib>
+ 
+ #include "ProjectJournal.h"
++#include "Mixer.h"
+ #include "Engine.h"
+ #include "JournallingObject.h"
+ #include "Song.h"
+@@ -68,7 +69,10 @@ void ProjectJournal::undo()
+ 
+ 			bool prev = isJournalling();
+ 			setJournalling( false );
++			// the song may be playing
++			Engine::mixer()->requestChangeInModel();
+ 			jo->restoreState( c.data.content().firstChildElement() );
++			Engine::mixer()->doneChangeInModel();
+ 			setJournalling( prev );
+ 			Engine::getSong()->setModified();
+ 			break;
+@@ -93,7 +97,10 @@ void ProjectJournal::redo()
+ 
+ 			bool prev = isJournalling();
+ 			setJournalling( false );
++			// the song may be playing
++			Engine::mixer()->requestChangeInModel();
+ 			jo->restoreState( c.data.content().firstChildElement() );
++			Engine::mixer()->doneChangeInModel();
+ 			setJournalling( prev );
+ 			Engine::getSong()->setModified();
+ 			break;
+diff --git a/src/core/Song.cpp b/src/core/Song.cpp
+index cffe234..7e6df26 100644
+--- a/src/core/Song.cpp
++++ b/src/core/Song.cpp
+@@ -47,6 +47,7 @@
+ #include "FxMixerView.h"
+ #include "GuiApplication.h"
+ #include "ImportFilter.h"
++#include "LiveSync.h"
+ #include "ExportFilter.h"
+ #include "MainWindow.h"
+ #include "FileDialog.h"
+@@ -1031,6 +1032,8 @@ void Song::loadProject( const QString & fileName )
+ 			createNewProject();
+ 		}
+ 		m_fileName = m_oldFileName;
++		m_loadingProject = false;
++		Engine::projectJournal()->setJournalling( true );
+ 		return;
+ 	}
+ 
+@@ -1195,8 +1198,20 @@ void Song::loadProject( const QString & fileName )
+ // only save current song as _filename and do nothing else
+ bool Song::saveProjectFile( const QString & filename )
+ {
++	if( LiveSync::instance() && LiveSync::instance()->isModular() && filename == m_fileName )
++	{
++		return LiveSync::instance()->save( filename );
++	}
++
+ 	DataFile dataFile( DataFile::SongProject );
++	saveTo( dataFile );
++	return dataFile.writeFile( filename );
++}
++
+ 
++// write the whole song into dataFile
++void Song::saveTo( DataFile & dataFile )
++{
+ 	m_tempoModel.saveSettings( dataFile, dataFile.head(), "bpm" );
+ 	m_timeSigModel.saveSettings( dataFile, dataFile.head(), "timesig" );
+ 	m_masterVolumeModel.saveSettings( dataFile, dataFile.head(), "mastervol" );
+@@ -1216,8 +1231,6 @@ bool Song::saveProjectFile( const QString & filename )
+ 	}
+ 
+ 	saveControllerStates( dataFile, dataFile.content() );
+-
+-	return dataFile.writeFile( filename );
+ }
+ 
+ 
+@@ -1227,6 +1240,10 @@ bool Song::guiSaveProject()
+ {
+ 	DataFile dataFile( DataFile::SongProject );
+ 	m_fileName = dataFile.nameWithExtension( m_fileName );
++	if( LiveSync::instance() && LiveSync::instance()->isModular() && m_fileName.endsWith( ".mmpz" ) )
++	{
++		m_fileName.chop( 1 );
++	}
+ 	if( saveProjectFile( m_fileName ) && gui != nullptr )
+ 	{
+ 		TextFloat::displayMessage( tr( "Project saved" ),
+diff --git a/src/core/main.cpp b/src/core/main.cpp
+index f04a02b..68065e7 100644
+--- a/src/core/main.cpp
++++ b/src/core/main.cpp
+@@ -63,8 +63,10 @@
+ #include "Engine.h"
+ #include "GuiApplication.h"
+ #include "ImportFilter.h"
++#include "LiveSync.h"
+ #include "MainWindow.h"
+ #include "MixHelpers.h"
++#include "ModularProject.h"
+ #include "OutputSettings.h"
+ #include "ProjectRenderer.h"
+ #include "RenderManager.h"
+@@ -124,6 +126,10 @@ void printHelp()
+ 		"  upgrade <in> [out]                    Upgrade file <in> and save as <out>\n"
+ 		"                                        Standard out is used if no output file\n"
+ 		"                                        is specifed\n"
++		"  split <in> <out>                      Store a single-file project as a modular one\n"
++		"  join <in> <out>                       Store a modular project in a single file\n"
++		"  check <project>                       Validate the files of a modular project\n"
++		"  sync <project>                        Exchange changes with the LMMS that has it open\n"
+ 		"\nGlobal options:\n"
+ 		"      --allowroot                Bypass root user startup check (use with\n"
+ 		"          caution).\n"
+@@ -218,7 +224,8 @@ int main( int argc, char * * argv )
+ 
+ 		if( arg == "--help"    || arg == "-h" ||
+ 		    arg == "--version" || arg == "-v" ||
+-		    arg == "render" || arg == "--render" || arg == "-r" )
++		    arg == "render" || arg == "--render" || arg == "-r" ||
++		    ( i == 1 && ModularProject::isCommand( arg ) ) )
+ 		{
+ 			coreOnly = true;
+ 		}
+@@ -283,6 +290,15 @@ int main( int argc, char * * argv )
+ 			printHelp();
+ 			return EXIT_SUCCESS;
+ 		}
++		else if( i == 1 && ModularProject::isCommand( arg ) )
++		{
++			QStringList files;
++			while( ++i < argc )
++			{
++				files << QString::fromLocal8Bit( argv[i] );
++			}
++			return ModularProject::commandLine( arg, files );
++		}
+ 		else if( arg == "upgrade" || arg == "--upgrade" || arg  == "-u")
+ 		{
+ 			++i;
+@@ -757,6 +773,7 @@ int main( int argc, char * * argv )
+ 	else // otherwise, start the GUI
+ 	{
+ 		new GuiApplication();
++		LiveSync::start();
+ 
+ 		// re-intialize RNG - shared libraries might have srand() or
+ 		// srandom() calls in their init procedure
+diff --git a/src/gui/MainWindow.cpp b/src/gui/MainWindow.cpp
+index 26532eb..8c18d70 100644
+--- a/src/gui/MainWindow.cpp
++++ b/src/gui/MainWindow.cpp
+@@ -48,6 +48,7 @@
+ #include "FileDialog.h"
+ #include "FxMixerView.h"
+ #include "GuiApplication.h"
++#include "LiveSync.h"
+ #include "PianoRoll.h"
+ #include "PluginBrowser.h"
+ #include "PluginFactory.h"
+@@ -945,9 +946,13 @@ bool MainWindow::saveProject()
+ 
+ bool MainWindow::saveProjectAs()
+ {
++	const QString modularFilter = tr( "Modular project" ) + " (*.mmp)";
++	const QString singleFilter = tr( "Single file, for any LMMS" ) + " (*.mmpz *.mmp)";
++	const bool wasModular = LiveSync::instance()->isModular();
+ 	VersionedSaveDialog sfd( this, tr( "Save Project" ), "",
+-			tr( "LMMS Project" ) + " (*.mmpz *.mmp);;" +
++			modularFilter + ";;" + singleFilter + ";;" +
+ 				tr( "LMMS Project Template" ) + " (*.mpt)" );
++	sfd.selectNameFilter( wasModular ? modularFilter : singleFilter );
+ 	QString f = Engine::getSong()->projectFileName();
+ 	if( f != "" )
+ 	{
+@@ -964,7 +969,7 @@ bool MainWindow::saveProjectAs()
+ 							"nommpz" ).toInt() == 0
+ 						? "mmpz"
+ 						: "mmp" ;
+-	sfd.setDefaultSuffix( suffix );
++	sfd.setDefaultSuffix( wasModular ? QString( "mmp" ) : suffix );
+ 
+ 	if( sfd.exec () == FileDialog::Accepted &&
+ 		!sfd.selectedFiles().isEmpty() && sfd.selectedFiles()[0] != "" )
+@@ -973,7 +978,7 @@ bool MainWindow::saveProjectAs()
+ 		if( sfd.selectedNameFilter().contains( "(*.mpt)" ) )
+ 		{
+ 			// Remove the default suffix
+-			fname.remove( "." + suffix );
++			fname.remove( "." + sfd.defaultSuffix() );
+ 			if( !sfd.selectedFiles()[0].endsWith( ".mpt" ) )
+ 			{
+ 				if( VersionedSaveDialog::fileExistsQuery( fname + ".mpt",
+@@ -983,6 +988,7 @@ bool MainWindow::saveProjectAs()
+ 				}
+ 			}
+ 		}
++		LiveSync::instance()->setModular( sfd.selectedNameFilter() == modularFilter );
+ 		if( Engine::getSong()->guiSaveProjectAs( fname ) )
+ 		{
+ 			if( getSession() == Recover )
+@@ -991,6 +997,7 @@ bool MainWindow::saveProjectAs()
+ 			}
+ 			return true;
+ 		}
++		LiveSync::instance()->setModular( wasModular );
+ 	}
+ 	return false;
+ }

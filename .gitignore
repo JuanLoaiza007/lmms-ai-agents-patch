@@ -1,0 +1,11 @@
+build/
+__pycache__/
+
+# Carpetas de agentes
+.agents/
+.claude/
+.opencode/
+.kilo/
+.codex/
+.cursor/
+.gemini/

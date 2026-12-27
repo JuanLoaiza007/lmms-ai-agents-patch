@@ -1,0 +1,148 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "LMMS-IA modular project",
+  "description": "Pick the definition of each file: song.json -> song, mixer.json -> mixer, beats.json -> beats, tracks/*.json and drums/*.json -> track. 'lmms-ia check' is stricter: it also knows the knobs of each instrument.",
+  "$defs": {
+    "steps": {
+      "description": "Semiquavers from the start, or \"5+4\": five semiquavers and four ticks (12 ticks each)",
+      "oneOf": [{ "type": "integer", "minimum": 0 }, { "type": "string", "pattern": "^\\d+\\+\\d+$" }]
+    },
+    "note": {
+      "description": "[at, note, length, volume, pan, bend]; length \"step\" is a hit of the beat editor",
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 6,
+      "prefixItems": [
+        { "$ref": "#/$defs/steps" },
+        { "type": "string", "pattern": "^[A-G]#?\\d$" },
+        { "oneOf": [{ "$ref": "#/$defs/steps" }, { "const": "step" }] },
+        { "type": "integer", "minimum": 0, "maximum": 200 },
+        { "type": "integer", "minimum": -100, "maximum": 100 },
+        { "type": "object", "required": ["bend"] }
+      ]
+    },
+    "notes": { "type": "array", "items": { "$ref": "#/$defs/note" } },
+    "knobs": { "type": "object", "additionalProperties": { "type": ["number", "string"] } },
+    "effects": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "knobs"],
+        "properties": { "name": { "type": "string" }, "on": { "type": "boolean" }, "wet": { "type": "number" }, "knobs": { "$ref": "#/$defs/knobs" } },
+        "additionalProperties": false
+      }
+    },
+    "bar": { "type": "integer", "minimum": 1 },
+    "noteBlock": {
+      "type": "object",
+      "required": ["bar", "notes"],
+      "properties": {
+        "name": { "type": "string" },
+        "bar": { "$ref": "#/$defs/bar" },
+        "at": { "$ref": "#/$defs/steps" },
+        "muted": { "type": "boolean" },
+        "type": { "const": "steps" },
+        "steps": { "type": "integer", "minimum": 1 },
+        "notes": { "$ref": "#/$defs/notes" }
+      },
+      "additionalProperties": false
+    },
+    "automationBlock": {
+      "type": "object",
+      "required": ["bar", "length", "points", "targets"],
+      "properties": {
+        "name": { "type": "string" },
+        "bar": { "$ref": "#/$defs/bar" },
+        "at": { "$ref": "#/$defs/steps" },
+        "length": { "$ref": "#/$defs/steps" },
+        "curve": { "enum": ["steps", "linear", "cubic"] },
+        "tension": { "type": "number" },
+        "muted": { "type": "boolean" },
+        "points": { "type": "array", "items": { "type": "array", "prefixItems": [{ "$ref": "#/$defs/steps" }, { "type": "number" }], "minItems": 2, "maxItems": 2 } },
+        "targets": { "description": "What it moves: ids given by LMMS", "type": "array" }
+      },
+      "additionalProperties": false
+    },
+    "track": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "note": { "type": "string" },
+        "type": { "enum": ["instrument", "sample", "event", "video", "automation"] },
+        "instrument": { "type": "string" },
+        "plugin": { "type": "string" },
+        "volume": { "type": "number", "minimum": 0, "maximum": 200 },
+        "pan": { "type": "number", "minimum": -100, "maximum": 100 },
+        "channel": { "type": "integer", "minimum": 0 },
+        "muted": { "type": "boolean" },
+        "knobs": { "$ref": "#/$defs/knobs" },
+        "effects": { "$ref": "#/$defs/effects" },
+        "blocks": { "type": "array", "items": { "anyOf": [{ "$ref": "#/$defs/noteBlock" }, { "$ref": "#/$defs/automationBlock" }] } }
+      },
+      "additionalProperties": false
+    },
+    "row": {
+      "oneOf": [
+        { "type": "string", "pattern": "^[^\\s]+( [^\\s]+)*$" },
+        { "type": "null" },
+        {
+          "type": "object",
+          "properties": { "name": { "type": "string" }, "steps": { "type": "string" }, "notes": { "$ref": "#/$defs/notes" }, "type": { "const": "notes" }, "muted": { "type": "boolean" } },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "beats": {
+      "type": "object",
+      "required": ["hits", "beats"],
+      "properties": {
+        "hits": { "type": "object", "propertyNames": { "pattern": "^[^. ]$" }, "additionalProperties": { "type": "integer", "minimum": 0, "maximum": 200 } },
+        "beats": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "bars", "steps"],
+            "properties": {
+              "name": { "type": "string" },
+              "muted": { "type": "boolean" },
+              "bars": { "type": "array", "items": { "oneOf": [{ "$ref": "#/$defs/bar" }, { "type": "string", "pattern": "^\\d+-\\d+$" }, { "type": "object", "required": ["bar", "length"] }] } },
+              "steps": { "type": "object", "additionalProperties": { "$ref": "#/$defs/row" } }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "mixer": {
+      "type": "object",
+      "required": ["channels"],
+      "properties": {
+        "channels": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "number", "effects"],
+            "properties": { "name": { "type": "string" }, "number": { "type": "integer" }, "volume": { "type": "number" }, "muted": { "type": "boolean" }, "effects": { "$ref": "#/$defs/effects" } },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "song": {
+      "type": "object",
+      "required": ["format", "tempo", "volume", "transpose", "tracks", "drums"],
+      "properties": {
+        "format": { "const": 1 },
+        "tempo": { "type": "number", "minimum": 10, "maximum": 999 },
+        "volume": { "type": "number", "minimum": 0, "maximum": 200 },
+        "transpose": { "type": "number", "minimum": -12, "maximum": 12 },
+        "tracks": { "type": "array", "items": { "type": "string", "pattern": "^(tracks/.+\\.json|beat:\\d+)$" } },
+        "drums": { "type": "array", "items": { "type": "string", "pattern": "^drums/.+\\.json$" } }
+      },
+      "additionalProperties": false
+    }
+  }
+}
